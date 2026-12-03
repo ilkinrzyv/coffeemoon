@@ -187,7 +187,34 @@ function normalizeIp(ip) {
   if (s === '::1') return '127.0.0.1';
   return s;
 }
+// ── Platformanın öz IP başlığı (CLIENT_IP_HEADER) ─────────────────
+//  Railway edge-i X-Forwarded-For-u HƏR sorğuda yenidən yazır — `TRUST_PROXY=1`
+//  orada düzgündür. Render isə gələn başlığı TƏMİZLƏMİR, sadəcə sona əlavə
+//  edir; araya neçə proksi düşdüyü də platformanın daxili quruluşundan
+//  asılıdır. Belə yerdə hop saymaq kövrəkdir: rəqəm az olsa bütün filial
+//  bloklanır, çox olsa müştəri öz yazdığı IP ilə WiFi yoxlamasını keçir.
+//
+//  Həll: edge-in ÖZÜNÜN yazdığı, müştərinin üstələyə bilmədiyi başlıqdan oxu
+//  (məs. Cloudflare-in `cf-connecting-ip`-si). Hansı başlığın etibarlı olduğu
+//  `/debug/ip` ilə yoxlanılır — addımlar RENDER.md-dədir.
+//
+//  Boş qalsa köhnə davranış (trust proxy) heç dəyişmir.
+const CLIENT_IP_HEADER = (() => {
+  const raw = String(process.env.CLIENT_IP_HEADER || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (!/^[a-z0-9-]+$/.test(raw)) {
+    console.warn(`⚠️  CLIENT_IP_HEADER yanlışdır ("${raw}") — nəzərə alınmır, trust proxy işlədilir.`);
+    return '';
+  }
+  return raw;
+})();
+
 function requestIp(req) {
+  if (CLIENT_IP_HEADER) {
+    const v = req.get(CLIENT_IP_HEADER);
+    // Başlıq yoxdursa (məs. lokal test) trust proxy-yə düşürük.
+    if (v) return normalizeIp(String(v).split(',')[0]);
+  }
   return normalizeIp(req.ip || (req.socket && req.socket.remoteAddress) || '');
 }
 
@@ -231,6 +258,48 @@ const auditlog = require('./audit');
 //  amma `<footer data-v>` atributunda qalır: PWA köhnə nüsxəni keşləyəndə
 //  «hansı versiyadasan» sualının cavabı lazım olur (bu, real hadisə olub).
 const APP_VERSION = require('./package.json').version;
+
+// ── Sağlamlıq yoxlaması (Render `healthCheckPath`) ────────────────
+//  QƏSDƏN bazaya getmir: hostinq bunu bir neçə saniyədən bir çağırır,
+//  hər dəfə Supabase-ə sorğu atmaq mənasız yük olardı. Server bu nöqtəyə
+//  yalnız `T.loadAll()` uğurlu olandan sonra çatır (bax «SERVER BAŞLAT»),
+//  yəni cavab gəlirsə baza ilk yüklənmədə əlçatan olub.
+app.get('/healthz', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, version: APP_VERSION });
+});
+
+// ── IP diaqnostikası (yalnız IP_DEBUG=true olanda) ────────────────
+//  Yeni hostinqdə `TRUST_PROXY` / `CLIENT_IP_HEADER` seçmək üçündür.
+//  Yalnız ÇAĞIRANIN öz sorğu başlıqlarını göstərir — başqasının məlumatı,
+//  açar və ya baza məzmunu yoxdur. Yenə də defolt olaraq bağlıdır:
+//  ayar seçiləndən sonra env-dən silinməlidir (RENDER.md, addım 6).
+app.get('/debug/ip', (req, res) => {
+  if (String(process.env.IP_DEBUG || '').toLowerCase() !== 'true') {
+    return res.status(404).type('text').send('Not found');
+  }
+  const xff    = String(req.get('x-forwarded-for') || '');
+  const socket = normalizeIp(req.socket && req.socket.remoteAddress);
+  // Express-in `trust proxy = N` məntiqi: sağdan N ünvan (socket daxil)
+  // etibarlı sayılır, ondan soldakı ilk ünvan müştəridir.
+  const chain  = xff.split(',').map(s => normalizeIp(s)).filter(Boolean).concat(socket ? [socket] : []);
+  const byHops = {};
+  for (let n = 1; n <= 4; n++) byHops[n] = chain[Math.max(chain.length - 1 - n, 0)] || '';
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    resolved:       requestIp(req),           // server HAZIRDA bunu görür
+    trustProxy:     TRUST_PROXY,
+    clientIpHeader: CLIENT_IP_HEADER || null,
+    socket,
+    headers: {
+      'x-forwarded-for':  xff || null,
+      'cf-connecting-ip': req.get('cf-connecting-ip') || null,
+      'true-client-ip':   req.get('true-client-ip')   || null,
+      'x-real-ip':        req.get('x-real-ip')        || null,
+    },
+    trustProxyCandidates: byHops,              // TRUST_PROXY=1..4 olsaydı nə alınardı
+  });
+});
 
 // ── Brend rəngi ──────────────────────────────────────────────────
 //  Panellərin hamısı `--primary` CSS dəyişənindən istifadə edir. Müştərinin
@@ -5899,10 +5968,15 @@ if (require.main === module) (async () => {
       const base = `http://localhost:${PORT}`;
       console.log(`🚀  Server ${base}`);
       console.log(`🧩  Node ${process.version} · TZ ${process.env.TZ} · auth ${auth.AUTH_ENFORCE ? 'İCBARİ' : 'log-only'}`);
-      console.log(`🛡️   trust proxy: ${JSON.stringify(TRUST_PROXY)} · WiFi ${U.WIFI_ENFORCE ? 'İCBARİ' : 'LOG-ONLY'} · ` +
+      console.log(`🛡️   trust proxy: ${JSON.stringify(TRUST_PROXY)}` +
+                  (CLIENT_IP_HEADER ? ` · IP başlığı: ${CLIENT_IP_HEADER}` : '') +
+                  ` · WiFi ${U.WIFI_ENFORCE ? 'İCBARİ' : 'LOG-ONLY'} · ` +
                   `sürət limiti ${RATE_LIMIT ? 'aktiv' : 'SÖNDÜRÜLÜB'}`);
       if (!U.WIFI_ENFORCE) console.warn('⚠️  WIFI_ENFORCE=false — filial şəbəkəsi yoxlanılır, amma BLOKLAMIR.');
       if (!RATE_LIMIT)     console.warn('⚠️  RATE_LIMIT=false — PIN brute-force qoruması söndürülüb.');
+      if (String(process.env.IP_DEBUG || '').toLowerCase() === 'true') {
+        console.warn('⚠️  IP_DEBUG=true — /debug/ip açıqdır. IP ayarını seçəndən sonra env-dən sil.');
+      }
       if (!T.PLATFORM_KEY) {
         console.warn('⚠️  PLATFORM_KEY təyin edilməyib — platforma paneli bağlıdır. ' +
                      'Yeni müştəri yaratmaq üçün onu env-ə əlavə et.');
