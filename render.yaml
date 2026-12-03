@@ -1,0 +1,51 @@
+# ══════════════════════════════════════════════════════════════════
+#  Render Blueprint — addım-addım köçmə: RENDER.md
+# ══════════════════════════════════════════════════════════════════
+#  `sync: false` olan dəyişənləri Render YALNIZ ilk yaradılışda soruşur,
+#  sonrakı push-larda onlara toxunmur — sirlər git-ə düşmür, paneldə
+#  dəyişdiyin dəyər də üstələnmir.
+services:
+  - type: web
+    name: workforce
+    runtime: node
+    plan: free                 # pulsuz: 15 dəq sorğu olmasa yatır (RENDER.md, «Yuxu»)
+    region: frankfurt          # Bakıya ən yaxın region; sonradan DƏYİŞMİR
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit  # main-ə hər push avtomatik deploy olur
+    envVars:
+      # ── Saat qurşağı (server.js onsuz da defolt verir, burada açıq yazılıb)
+      - key: TZ
+        value: Asia/Baku
+
+      # ── Supabase (Railway-dəki dəyərlərin EYNİSİ)
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+
+      # ── Platforma
+      - key: PLATFORM_KEY
+        sync: false
+      - key: VENDOR_NAME
+        sync: false
+      - key: PUBLIC_URL          # https://<servis-adı>.onrender.com
+        sync: false
+
+      # ── Push — KÖHNƏ VAPID açarlarını köçür, yenisini YARATMA
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_EMAIL
+        sync: false
+
+      # ── IP / WiFi — ilk deploy-da: WIFI_ENFORCE=false, IP_DEBUG=true
+      #    (kiçik hərflə, dəqiq belə). TRUST_PROXY / CLIENT_IP_HEADER
+      #    burada YOXDUR: onlar /debug/ip testindən sonra paneldən əlavə
+      #    olunur (RENDER.md, addım 5–6).
+      - key: WIFI_ENFORCE
+        sync: false
+      - key: IP_DEBUG
+        sync: false
