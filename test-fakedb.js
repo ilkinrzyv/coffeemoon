@@ -28,7 +28,7 @@ function makeFake() {
 
   function builder(table, op, payload, opts) {
     const filters = [];
-    let single = null, limit = null, orderBy = null, orderAsc = true;   // null | 'single' | 'maybe'
+    let single = null, limit = null, offset = 0, orderBy = null, orderAsc = true;   // null | 'single' | 'maybe'
 
     const api = {};
     const add = (fn) => { filters.push(fn); return api; };
@@ -39,7 +39,9 @@ function makeFake() {
     api.lte  = (c, v) => add(r => r[c] <= v);
     api.gt   = (c, v) => add(r => r[c] >  v);
     api.lt   = (c, v) => add(r => r[c] <  v);
-    api.is   = (c, v) => add(r => r[c] === v);
+    //  Sətirdə OLMAYAN sütun Postgres-də NULL-dur. `undefined === null` yalan
+    //  olduğu üçün əvvəl `.is('reopened_at', null)` belə sətri «görmürdü».
+    api.is   = (c, v) => add(r => (r[c] === undefined ? null : r[c]) === v);
     api.like = (c, v) => {
       const rx = new RegExp('^' + String(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$');
       return add(r => rx.test(String(r[c] == null ? '' : r[c])));
@@ -47,7 +49,9 @@ function makeFake() {
     api.select      = () => api;
     api.order       = (c, o) => { orderBy = c; orderAsc = !o || o.ascending !== false; return api; };
     api.limit       = (n) => { limit = n; return api; };
-    api.range       = (a, b) => { limit = b - a + 1; return api; };
+    //  `range(a, b)` — PostgREST-də HƏR İKİ ucu daxildir və `a` sürüşmədir.
+    //  Əvvəl yalnız say götürülürdü: 2-ci səhifə 1-cinin eynisini qaytarırdı.
+    api.range       = (a, b) => { offset = a; limit = b - a + 1; return api; };
     api.single      = () => { single = 'single'; return api; };
     api.maybeSingle = () => { single = 'maybe';  return api; };
     api.then        = (resolve) => resolve(run());
@@ -85,7 +89,11 @@ function makeFake() {
           return (x > y ? 1 : x < y ? -1 : 0) * (orderAsc ? 1 : -1);
         });
       }
-      if (limit != null) out = out.slice(0, limit);
+      if (offset || limit != null) out = out.slice(offset, limit != null ? offset + limit : undefined);
+      //  Real baza hər sorğuda YENİ obyekt qaytarır. Saxlanan sətrin özünü
+      //  versək, çağıranın onu dəyişməsi (`row.x = …`) «bazaya yazmaq» olardı —
+      //  real həyatda olmayan, testdə isə səhvi gizlədən davranış.
+      out = out.map(r => structuredClone(r));
 
       // PostgREST-in ƏSL davranışı — bunu «düzəltmirik», bax fayl başlığına.
       //  ⚠️ `single` və `maybeSingle` FƏRQLİDİR və bu fərq vacibdir:
